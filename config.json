@@ -1,0 +1,14 @@
+{
+  "start": {"name": "Avenger Titan Renegade", "value": 75},
+  "target": {"name": "Constellation Mk V Centaurus", "value": 300},
+  "held": [
+    {"from": "C1 Spirit", "from_value": 125, "to": "Marauder", "to_value": 150, "usd": 10},
+    {"from": "RAFT", "from_value": 190, "to": "Hyūn", "to_value": 220, "usd": 10}
+  ],
+  "spent_eur": 22.51,
+  "budget_eur": 120,
+  "exception_eur": 135,
+  "eur_per_usd_with_vat": 1.1255,
+  "vat": 0.21,
+  "min_saving_usd": 5
+}
