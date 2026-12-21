@@ -63,7 +63,7 @@ class Extract(HTMLParser):
 
 
 def get(url):
-    request = Request(url, headers={'User-Agent':'Centaurus-CCU-watch/1.0 (read-only; hourly)', 'Accept-Language':'en-US,en;q=0.9'})
+    request = Request(url, headers={'User-Agent':'Galaxy-CCU-watch/1.1 (read-only; hourly)', 'Accept-Language':'en-US,en;q=0.9'})
     with urlopen(request, timeout=25) as r:
         return r.read(8_000_000).decode('utf-8', 'replace')
 
@@ -219,7 +219,20 @@ def main():
     gaps=segments(cfg,ships)
     offers={sig:o for sig,o in offers.items() if any(av<o['value']<=bv and o['wb']>=av+5 and (o['value']<bv or o['key']==key(b)) for (a,av),(b,bv) in gaps)}
     cost,route,candidates=plan(cfg,ships,offers)
-    # Candidate must be on a valid complete modeled route; choose cheap origins without duplicating alerts.
+    # A cheap CCU can be secured even if its origin is not currently sold.
+    # Keep the complete route calculation separate and verify eligibility in RSI.
+    candidates=[]
+    for (a,av),(b,bv) in gaps:
+        origins={key(a): {'name':a,'value':av}}
+        origins.update({k:v for k,v in ships.items() if av<v['value']<bv})
+        for sig,o in offers.items():
+            if not (av<o['value']<=bv and (o['value']<bv or o['key']==key(b))): continue
+            saving=o['value']-o['wb']
+            if saving<cfg['min_saving_usd']: continue
+            for v in origins.values():
+                price=o['wb']-v['value']
+                if 5<=price<=10 and cfg['spent_eur']+price*cfg['eur_per_usd_with_vat']<=cfg['budget_eur']:
+                    candidates.append((sig,v['name'],o['name'],price,saving))
     seen=set(old.get('seen',[])); fresh=[]
     for sig in sorted({c[0] for c in candidates}-seen):
         options=[c for c in candidates if c[0]==sig]
@@ -227,9 +240,10 @@ def main():
     values={key(n):v for pair in gaps for n,v in pair}
     price_changes=[f'{n}: ${old["values"][k]} → ${v}' for pair in gaps for n,v in pair for k in [key(n)] if k in old.get('values',{}) and old['values'][k]!=v]
     factor=cfg['eur_per_usd_with_vat']; total=None if cost is None else cfg['spent_eur']+cost*factor
-    improvement=cost is not None and old.get('last_cost') is not None and cost<old['last_cost']
+    same_target=old.get('target')==key(cfg['target']['name'])
+    improvement=same_target and cost is not None and old.get('last_cost') is not None and cost<old['last_cost']
     threshold='objetivo' if total is not None and total<=cfg['budget_eur'] else 'alternativa' if total is not None and total<=cfg['exception_eur'] else None
-    threshold_new=threshold and threshold!=old.get('threshold')
+    threshold_new=threshold and (not same_target or threshold!=old.get('threshold'))
     msg=[]
     for sig,src,dst,c,saving in fresh:
         o=offers[sig]
@@ -240,16 +254,17 @@ def main():
         if cost is not None:
             msg.append('Ruta estimada: '+'; '.join(f'{e["from"]} → {e["to"]} '+('YA COMPRADO' if e.get('held') else f'${e["usd"]}') for e in route))
             msg.append(f'Pendiente ${cost} (~{eur(cost*factor)} €). Total con lo comprado ({eur(cfg["spent_eur"])} €): {eur(total)} €; objetivo {cfg["budget_eur"]} €.')
-            if threshold=='alternativa': msg.append('Alternativa excepcional: requiere tu aprobación, no garantiza ahorrar meses.')
+            if threshold=='alternativa': msg.append('Alternativa excepcional: ruta completa ahora por hasta 160 €. Podría evitar esperar otras promociones, pero no se pueden garantizar 1–2 meses de ahorro.')
             if total>cfg['exception_eur']: msg.append('Aún fuera de presupuesto: no completar ahora.')
         else: msg.append('No se pudo reconstruir una ruta completa con el catálogo actual.')
+        msg.append(f'Pagado: {eur(cfg["spent_eur"])} €; queda hasta objetivo: {eur(cfg["budget_eur"]-cfg["spent_eur"])} €. Margen excepcional: {cfg["exception_eur"]} € total.')
         msg.append('Estimación de catálogos públicos; verifica precio final, elegibilidad y caducidad en RSI. No aplicar todavía.')
         body='\n'.join(msg)
         print(body)
-        if not args.dry_run: publish('Centaurus: nueva oportunidad CCU',body)
+        if not args.dry_run: publish(f'{cfg["target"]["name"]}: nueva oportunidad CCU',body)
     else: print(f'Sin novedades útiles. Pendiente estimado: {cost} USD; fuentes: {", ".join(sources)}')
     if not args.dry_run:
-        state={'seen':sorted(seen|{c[0] for c in candidates}), 'last_cost':cost,'values':values,'threshold':threshold}
+        state={'seen':sorted(seen|{c[0] for c in candidates}), 'last_cost':cost,'values':values,'threshold':threshold,'target':key(cfg['target']['name'])}
         statefile.write_text(json.dumps(state,indent=2,ensure_ascii=False)+'\n')
 
 if __name__=='__main__': main()
