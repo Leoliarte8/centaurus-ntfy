@@ -1,13 +1,16 @@
 {
-  "seen": [],
-  "last_cost": 170,
+  "seen": [
+    "galaxy:400:360"
+  ],
+  "last_cost": 230,
   "values": {
     "avengertitanrenegade": 75,
     "c1spirit": 125,
     "marauder": 150,
     "raft": 190,
     "hyun": 220,
-    "constellationmkvcentaurus": 300
+    "galaxy": 400
   },
-  "threshold": null
+  "threshold": null,
+  "target": "galaxy"
 }
