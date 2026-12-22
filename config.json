@@ -21,9 +21,16 @@
       "to": "Hyūn",
       "to_value": 220,
       "usd": 10
+    },
+    {
+      "from": "Asgard",
+      "from_value": 350,
+      "to": "Galaxy",
+      "to_value": 400,
+      "usd": 10
     }
   ],
-  "spent_eur": 22.51,
+  "spent_eur": 33.77,
   "budget_eur": 150,
   "exception_eur": 160,
   "eur_per_usd_with_vat": 1.1255,
