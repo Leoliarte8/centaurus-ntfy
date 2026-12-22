@@ -5,15 +5,18 @@ import json
 import os
 import re
 import sys
+import time
 import unicodedata
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.request import Request, urlopen
+from http.cookiejar import CookieJar
+from urllib.request import Request, urlopen, build_opener, HTTPCookieProcessor
 
 ROOT = Path(__file__).resolve().parent
-RSI = 'https://robertsspaceindustries.com/en/pledge/ship-upgrades'
+RSI = 'https://robertsspaceindustries.com/pledge/?openshipupgrade=1'
+FRESH_HEADERS = {'User-Agent':'Galaxy-CCU-watch/1.2 (read-only; hourly)', 'Accept-Language':'en-US,en;q=0.9', 'Cache-Control':'no-cache, no-store, max-age=0', 'Pragma':'no-cache'}
 URLS = {'ladder': 'https://cculadder.com/', 'ships': 'https://cculadder.com/ships/',
         'citadel': 'https://www.citadelsc.com/en/trade/promos',
         'notifier': 'https://starnotifier.com/daily-warbonds'}
@@ -63,9 +66,91 @@ class Extract(HTMLParser):
 
 
 def get(url):
-    request = Request(url, headers={'User-Agent':'Galaxy-CCU-watch/1.1 (read-only; hourly)', 'Accept-Language':'en-US,en;q=0.9'})
+    # Unique URL and revalidation headers: no cached HTTP response requested.
+    url += ('&' if '?' in url else '?') + '_ccu_check=' + str(time.time_ns())
+    request = Request(url, headers=FRESH_HEADERS)
     with urlopen(request, timeout=25) as r:
+        print(f'HTTP {r.status} {url.split("?")[0]} Date={r.headers.get("Date")} Age={r.headers.get("Age", "unknown")} X-Cache={r.headers.get("X-Cache", "unknown")}')
         return r.read(8_000_000).decode('utf-8', 'replace')
+
+
+def rsi_catalog(cfg):
+    """Anonymous read-only GraphQL queries to the official ship-upgrade service.
+    The API is unofficially documented and may change; fail closed to public catalogs.
+    Never sends account credentials, cart mutations or purchases.
+    """
+    base = 'https://robertsspaceindustries.com'
+    endpoint = base + '/pledge-store/api/upgrade'
+    opener = build_opener(HTTPCookieProcessor(CookieJar()))
+    headers = dict(FRESH_HEADERS, **{'Content-Type':'application/json', 'Accept':'application/json', 'Origin':base, 'Referer':base+'/pledge/'})
+    def query(q, variables=None):
+        body=json.dumps({'query':q,'variables':variables or {}}).encode()
+        req=Request(endpoint, data=body, headers=headers)
+        with opener.open(req, timeout=25) as r:
+            print(f'RSI GraphQL HTTP {r.status} Date={r.headers.get("Date")} Age={r.headers.get("Age", "unknown")}')
+            doc=json.load(r)
+        if doc.get('errors') or not isinstance(doc.get('data'),dict):
+            raise ValueError('RSI API no devuelve datos GraphQL válidos')
+        return doc['data']
+    init='query initShipUpgrade { ships { id name msrp } app { pricing { currencyCode isTaxInclusive taxRate } } }'
+    try:
+        data=query(init)
+    except Exception:
+        # Public anonymous session initialization, not an account login.
+        req=Request(base+'/api/account/v2/setAuthToken', data=b'', headers=headers)
+        with opener.open(req, timeout=15) as r: r.read(100000)
+        data=query(init)
+    pricing=data['app']['pricing']
+    if pricing['currencyCode']!='USD' or (pricing['isTaxInclusive'] and float(pricing['taxRate'] or 0)!=0):
+        raise ValueError('RSI no devuelve USD sin IVA; no se mezclan monedas')
+    ships={}; byid={}
+    for ship in data['ships']:
+        if not ship.get('msrp') or not ship.get('name'): continue
+        value=float(ship['msrp'])/100
+        if not value.is_integer(): continue
+        k=key(ship['name']); item={'name':ship['name'],'value':int(value),'on_sale':False,'id':int(ship['id'])}
+        ships[k]=item; byid[item['id']]=k
+    if len(ships)<30 or not 50<=ships.get(key(cfg['start']['name']),{}).get('value',0)<=150:
+        raise ValueError('RSI catálogo incompleto, nombre inicial o unidad monetaria sin validar')
+    q='query filterShips($fromId: Int) { to(from: $fromId) { ships { id skus { title available upgradePrice } } } }'
+    memo={}; rows=set(); verified=set()
+    def from_ship(k):
+        if k not in memo:
+            item=ships[k]; result=query(q,{'fromId':item['id']})['to']['ships']
+            if not isinstance(result,list): raise ValueError('RSI lista de upgrades inválida')
+            entries=[]
+            for target in result:
+                dk=byid.get(int(target['id']))
+                if dk is None: continue
+                dest=ships[dk]
+                for sku in target.get('skus') or []:
+                    if not sku.get('available') or sku.get('upgradePrice') is None: continue
+                    price=float(sku['upgradePrice'])/100
+                    if not price.is_integer() or not 0<price<=dest['value']-item['value']: continue
+                    dest['on_sale']=True
+                    if 'warbond' not in sku.get('title','').lower(): continue
+                    wb=item['value']+int(price)
+                    if wb>=dest['value']: continue
+                    entries.append((dk,wb,int(price)))
+            memo[k]=entries
+        return memo[k]
+    gaps=segments(cfg,ships)
+    for (a,av),(b,bv) in gaps:
+        if av==bv: continue
+        if key(a) not in ships or key(b) not in ships: raise ValueError('RSI no reconoce un extremo de la cadena')
+        for dk,wb,price in from_ship(key(a)):
+            dest=ships[dk]; dv=dest['value']
+            if not (av<dv<=bv and (dv<bv or dk==key(b))): continue
+            rows.add((dest['name'],dv,wb)); sig=f'{dk}:{dv}:{wb}'
+            if 5<=price<=10: verified.add((sig,key(a),price))
+            origins=[k for k,v in ships.items() if av<v['value']<dv and 5<=wb-v['value']<=10]
+            # Try several nearby origins; only exact available RSI CCUs are verified.
+            for k in sorted(origins,key=lambda k: (not ships[k]['on_sale'],-ships[k]['value'],k))[:4]:
+                if (dk,wb,wb-ships[k]['value']) in from_ship(k):
+                    verified.add((sig,k,wb-ships[k]['value']))
+                    break
+    print(f'RSI oficial: {len(ships)} naves, {len(rows)} ofertas relevantes, {len(verified)} CCU baratos verificados, {len(memo)} consultas de origen')
+    return ships, list(rows), verified
 
 
 def parse_ships(html):
@@ -161,7 +246,9 @@ def plan(cfg, ships, offers):
     for (a,av),(b,bv) in segments(cfg,ships):
         ak,bk=key(a),key(b)
         if av==bv:
-            if ak==bk: continue
+            if ak==bk:
+                route.extend({'from':h['from'],'to':h['to'],'usd':0,'held':True} for h in cfg['held'] if key(h['from'])==bk)
+                continue
             return None,[],[]
         nodes={k:v for k,v in live.items() if av<v['value']<bv}
         nodes[ak]={'name':a,'value':av}; nodes[bk]={'name':b,'value':bv}
@@ -209,11 +296,17 @@ def main():
         publish('CCU: prueba','El aviso de ntfy funciona. No se ha comprado nada.'); return
     cfg=json.loads((ROOT/'config.json').read_text()); statefile=ROOT/'state.json'
     old=json.loads(statefile.read_text()) if statefile.exists() else {'seen':[],'last_cost':None,'values':{}}
-    ships=parse_ships(get(URLS['ships'])); sources={}
-    for s in ('citadel','ladder','notifier'):
-        try: sources[s]=parse_wb(get(URLS[s]),s)
-        except Exception as e: print(f'Fuente {s} no disponible: {e}',file=sys.stderr)
-    if not sources: raise RuntimeError('No hay fuentes CCU legibles; estado conservado')
+    sources={}; verified=set(); official=False
+    try:
+        ships, rows, verified=rsi_catalog(cfg)
+        sources['RSI oficial']=rows; official=True
+    except Exception as e:
+        print(f'RSI directo no disponible: {e}; usando catálogos de respaldo',file=sys.stderr)
+        ships=parse_ships(get(URLS['ships']))
+        for s in ('citadel','ladder','notifier'):
+            try: sources[s]=parse_wb(get(URLS[s]),s)
+            except Exception as e: print(f'Fuente {s} no disponible: {e}',file=sys.stderr)
+        if not sources: raise RuntimeError('No hay fuentes CCU legibles; estado conservado')
     offers=normalize_offers(ships,sources)
     # Exclude offers targeting protected, already-owned edges or outside open segments.
     gaps=segments(cfg,ships)
@@ -231,7 +324,7 @@ def main():
             if saving<cfg['min_saving_usd']: continue
             for v in origins.values():
                 price=o['wb']-v['value']
-                if 5<=price<=10 and cfg['spent_eur']+price*cfg['eur_per_usd_with_vat']<=cfg['budget_eur']:
+                if 5<=price<=10 and (not official or (sig,key(v['name']),price) in verified) and cfg['spent_eur']+price*cfg['eur_per_usd_with_vat']<=cfg['budget_eur']:
                     candidates.append((sig,v['name'],o['name'],price,saving))
     seen=set(old.get('seen',[])); fresh=[]
     for sig in sorted({c[0] for c in candidates}-seen):
@@ -247,8 +340,14 @@ def main():
     msg=[]
     for sig,src,dst,c,saving in fresh:
         o=offers[sig]
-        msg.append(f'{src} → {dst}: ${c} (~{eur(c*factor)} € IVA incl.); ahorro ${saving}. Fuentes: {", ".join(o["sources"])}. Origen a comprobar en RSI.')
+        msg.append(f'{src} → {dst}: ${c} (~{eur(c*factor)} € IVA incl.); ahorro ${saving}. Fuentes: {", ".join(o["sources"])}. {"Origen confirmado en RSI" if official else "Origen a comprobar en RSI"}.')
     msg.extend(dict.fromkeys(price_changes))
+    availability={key(b):bool(ships.get(key(b),{}).get('on_sale')) for (a,av),(b,bv) in gaps if av<bv}
+    if official:
+        for (a,av),(b,bv) in gaps:
+            k=key(b)
+            if availability.get(k) and old.get('availability',{}).get(k) is False:
+                msg.append(f'{b} vuelve a estar disponible como destino CCU en RSI; revisar ruta y presupuesto.')
     relevant=bool(msg or improvement or threshold_new)
     if relevant:
         if cost is not None:
@@ -264,7 +363,7 @@ def main():
         if not args.dry_run: publish(f'{cfg["target"]["name"]}: nueva oportunidad CCU',body)
     else: print(f'Sin novedades útiles. Pendiente estimado: {cost} USD; fuentes: {", ".join(sources)}')
     if not args.dry_run:
-        state={'seen':sorted(seen|{c[0] for c in candidates}), 'last_cost':cost,'values':values,'threshold':threshold,'target':key(cfg['target']['name'])}
+        state={'seen':sorted(seen|{c[0] for c in candidates}), 'last_cost':cost,'values':values,'threshold':threshold,'target':key(cfg['target']['name']),'availability':availability if official else old.get('availability',{})}
         statefile.write_text(json.dumps(state,indent=2,ensure_ascii=False)+'\n')
 
 if __name__=='__main__': main()
