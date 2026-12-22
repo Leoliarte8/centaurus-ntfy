@@ -9,6 +9,13 @@
   },
   "held": [
     {
+      "from": "Cutlass Black",
+      "from_value": 110,
+      "to": "C1 Spirit",
+      "to_value": 125,
+      "usd": 5
+    },
+    {
       "from": "C1 Spirit",
       "from_value": 125,
       "to": "Marauder",
@@ -23,6 +30,13 @@
       "usd": 10
     },
     {
+      "from": "Hyūn",
+      "from_value": 220,
+      "to": "400i",
+      "to_value": 250,
+      "usd": 10
+    },
+    {
       "from": "Asgard",
       "from_value": 350,
       "to": "Galaxy",
@@ -30,7 +44,7 @@
       "usd": 10
     }
   ],
-  "spent_eur": 33.77,
+  "spent_eur": 50.65,
   "budget_eur": 150,
   "exception_eur": 160,
   "eur_per_usd_with_vat": 1.1255,
