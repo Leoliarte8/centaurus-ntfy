@@ -7,13 +7,16 @@
   "last_cost": null,
   "values": {
     "avengertitanrenegade": 75,
+    "cutlassblack": 110,
     "c1spirit": 125,
     "marauder": 150,
     "raft": 190,
     "hyun": 220,
+    "400i": 250,
     "asgard": 350,
     "galaxy": 400
   },
   "threshold": null,
-  "target": "galaxy"
+  "target": "galaxy",
+  "availability": {}
 }
